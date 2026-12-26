@@ -23,12 +23,14 @@ from pi_agent_sdk.models import (
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shebang script")
 
-TOTAL_TOKENS = 101
+TOTAL_TOKENS = 109
+CACHE_WRITE_1H = 7
 USAGE = {
     "input": 100,
     "output": 1,
     "cacheRead": 0,
-    "cacheWrite": 0,
+    "cacheWrite": 8,
+    "cacheWrite1h": CACHE_WRITE_1H,
     "totalTokens": TOTAL_TOKENS,
     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
 }
@@ -211,6 +213,8 @@ async def test_prompt_and_wait_waits_for_agent_settled(client: RpcClient):
     update = events[5]
     assert isinstance(update, MessageUpdateEvent)
     assert update.usage.total_tokens == TOTAL_TOKENS
+    assert update.usage.cache_write1h == CACHE_WRITE_1H
+    assert update.usage.model_dump(by_alias=True)["cacheWrite1h"] == CACHE_WRITE_1H
 
 
 async def test_prompt_and_wait_returns_when_prompt_is_handled(client: RpcClient):
@@ -619,8 +623,8 @@ def test_a_record_dropped_for_its_size_is_reported(caplog: pytest.LogCaptureFixt
     assert "Dropped a pi record larger than" in caplog.text
 
 
-async def test_session_commands_outlast_response_timeout_for_extension_dialogs(tmp_path):
-    """Session switch/fork commands wait for extension UI dialogs past response_timeout."""
+async def test_commands_outlast_response_timeout_for_extension_dialogs(tmp_path):
+    """Session commands and queued input wait for extension UI dialogs past response_timeout."""
     script = tmp_path / "dialog_pi"
     script.write_text(
         f"#!{sys.executable}\n"
@@ -631,7 +635,8 @@ async def test_session_commands_outlast_response_timeout_for_extension_dialogs(t
         "    sys.stdout.flush()\n"
         "for line in sys.stdin:\n"
         "    cmd = json.loads(line)\n"
-        "    if cmd['type'] in ('new_session', 'switch_session', 'fork', 'clone'):\n"
+        "    if cmd['type'] in ('new_session', 'switch_session', 'fork', 'clone',\n"
+        "                       'steer', 'follow_up'):\n"
         "        pending = cmd\n"
         "        out({'type': 'extension_ui_request', 'id': 'ui_' + cmd['id'],\n"
         "             'method': 'confirm', 'title': 'Proceed?', 'message': '?'})\n"
@@ -639,6 +644,8 @@ async def test_session_commands_outlast_response_timeout_for_extension_dialogs(t
         "        data = {'cancelled': False}\n"
         "        if pending['type'] == 'fork':\n"
         "            data['text'] = 'forked'\n"
+        "        elif pending['type'] in ('steer', 'follow_up'):\n"
+        "            data = {'disposition': 'queued'}\n"
         "        out({'id': pending['id'], 'type': 'response', 'command': pending['type'],\n"
         "             'success': True, 'data': data})\n"
         "        pending = None\n"
@@ -656,6 +663,8 @@ async def test_session_commands_outlast_response_timeout_for_extension_dialogs(t
         assert await client.switch_session("/s.jsonl") is False
         assert (await client.fork("e1")).text == "forked"
         assert await client.clone() is False
+        assert await client.steer("s") == "queued"
+        assert await client.follow_up("f") == "queued"
 
 
 @pytest.mark.parametrize("depth", [100, 500])
