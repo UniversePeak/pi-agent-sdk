@@ -85,10 +85,11 @@ class RpcClientOptions:
     response_timeout: float = 30.0
     """Seconds to wait for a command's response.
 
-    `prompt`, `bash`, `compact`, `new_session`, `switch_session`, `fork` and `clone`
-    answer only when their work (and any extension UI dialogs) is done: they wait as long
-    as pi works on them (cancel with `abort_bash()` / `abort()`, or bound the wait with
-    `asyncio.timeout()`). If pi exits, they fail at once, like waits for `agent_settled`.
+    `prompt`, `steer`, `follow_up`, `bash`, `compact`, `new_session`, `switch_session`,
+    `fork` and `clone` wait for pi to finish, including extension input handlers and
+    UI dialogs. Use `abort_bash()` or `abort()` to interrupt a shell command or run,
+    or bound the wait with `asyncio.timeout()`. If pi exits, these commands fail at
+    once, like waits for `agent_settled`.
     """
 
 
@@ -344,7 +345,7 @@ class RpcClient:
         payload: dict[str, Any] = {"type": "steer", "message": message}
         if images:
             payload["images"] = [img.model_dump(by_alias=True) for img in images]
-        resp = await self._send(payload)
+        resp = await self._send(payload, timeout=None)
         return QueuedInputData.model_validate(self._get_data(resp)).disposition
 
     async def follow_up(
@@ -354,7 +355,7 @@ class RpcClient:
         payload: dict[str, Any] = {"type": "follow_up", "message": message}
         if images:
             payload["images"] = [img.model_dump(by_alias=True) for img in images]
-        resp = await self._send(payload)
+        resp = await self._send(payload, timeout=None)
         return QueuedInputData.model_validate(self._get_data(resp)).disposition
 
     async def abort(self) -> None:
