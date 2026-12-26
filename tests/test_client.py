@@ -14,6 +14,7 @@ from pi_agent_sdk.models import (
     AgentEndEvent,
     AgentSessionEventAdapter,
     AgentSettledEvent,
+    ExtensionUIRequest,
     LabelEntry,
     MessageUpdateEvent,
     RpcBashCommand,
@@ -422,20 +423,36 @@ async def test_stop_and_restart_wait_for_the_previous_stop(client: RpcClient, mo
     assert await client.steer("hi") == "queued"
 
 
-async def test_cancelled_ui_handler_can_call_stop_during_shutdown(client: RpcClient):
+@pytest.mark.parametrize("nested", ["await", "task", "shield"])
+@pytest.mark.parametrize("handler_type", ["async", "returns a task"])
+async def test_cancelled_ui_handler_can_call_stop_during_shutdown(
+    client: RpcClient, handler_type: str, nested: str
+):
+    """``stop()`` waits for the handler, so the handler's own ``stop()`` can't wait for it."""
     started = asyncio.Event()
 
-    async def handler():
+    async def handler(request: ExtensionUIRequest) -> None:
         try:
             started.set()
             await asyncio.Future()
         finally:
-            await client.stop()
+            if nested == "task":
+                await asyncio.create_task(client.stop())
+            elif nested == "shield":
+                await asyncio.shield(client.stop())
+            else:
+                await client.stop()
 
-    client._spawn_ui_task(handler())
+    if handler_type == "async":
+        client.on_extension_ui_request(handler)
+    else:
+        client.on_extension_ui_request(lambda request: asyncio.create_task(handler(request)))
+    client._handle_ui_request({"type": "extension_ui_request", "id": "ui_1", "method": "notify"})
     await started.wait()
     async with asyncio.timeout(5):
         await client.stop()
+    await client.start()  # the lock is free again
+    assert await client.steer("hi") == "queued"
 
 
 async def test_stop_closes_channel_and_preserves_stderr(tmp_path):

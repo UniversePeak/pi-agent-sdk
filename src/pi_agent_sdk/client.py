@@ -11,6 +11,7 @@ __lazy_modules__ = ["anyenv"]
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import inspect
 import json
@@ -115,6 +116,9 @@ _FIRE_AND_FORGET_METHODS = frozenset({
     "set_editor_text",
 })
 
+# The client whose UI handler (or a task started by it) is running.
+_ui_handler_client: ContextVar[RpcClient | None] = ContextVar("_ui_handler_client", default=None)
+
 
 class RpcClient:
     """Async RPC client for pi's coding agent.
@@ -193,8 +197,9 @@ class RpcClient:
 
     async def stop(self) -> None:
         """Stop the RPC agent process and wait for cleanup."""
-        # _stop waits for cancelled UI handlers, which may call stop() in a finally block.
-        if self._channel is None and asyncio.current_task() in self._ui_tasks:
+        # _stop waits for cancelled UI handlers, which may call stop() in a finally block,
+        # themselves or in a task they wait for.
+        if self._channel is None and _ui_handler_client.get() is self:
             return
         async with self._lifecycle_lock:
             await self._stop()
@@ -256,7 +261,8 @@ class RpcClient:
         input, editor) and fire-and-forget ones (notify, setStatus, setWidget, setTitle,
         set_editor_text). Answer a dialog with `respond_extension_ui()`; the first answer
         wins. A handler may be sync or async (async ones run as tasks, so they can await
-        the user or call other client methods).
+        the user or call other client methods). `stop()` cancels the handlers still running
+        and waits for them, so don't call `start()` while cleaning up after that.
 
         Without a handler, the client answers every dialog at once with a cancellation
         (the extension gets `undefined`, or `false` for confirm) and logs it at info level,
@@ -822,6 +828,7 @@ class RpcClient:
             return
 
         for handler in list(self._ui_handlers):  # handlers may unsubscribe
+            token = _ui_handler_client.set(self)
             try:
                 result = handler(request)
             except Exception:
@@ -829,6 +836,8 @@ class RpcClient:
                 if request.is_dialog:
                     self._spawn_ui_task(self._cancel_ui_request(request.id))
                 continue
+            finally:
+                _ui_handler_client.reset(token)
             if inspect.isawaitable(result):
                 self._spawn_ui_task(self._run_ui_handler(result, request))
 
@@ -847,7 +856,11 @@ class RpcClient:
             logger.debug("Could not cancel extension UI request %s: %s", request_id, e)
 
     def _spawn_ui_task(self, coro: Awaitable[None]) -> None:
-        task = asyncio.ensure_future(coro)
+        token = _ui_handler_client.set(self)  # the task and its children inherit it
+        try:
+            task = asyncio.ensure_future(coro)
+        finally:
+            _ui_handler_client.reset(token)
         self._ui_tasks.add(task)
         task.add_done_callback(self._ui_tasks.discard)
 
