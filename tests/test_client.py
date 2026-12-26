@@ -455,6 +455,66 @@ async def test_cancelled_ui_handler_can_call_stop_during_shutdown(
     assert await client.steer("hi") == "queued"
 
 
+@pytest.mark.parametrize("handler_type", ["async", "returns a task"])
+@pytest.mark.parametrize("nested", ["await", "task"])
+async def test_ui_handler_can_stop_and_restart_the_client(
+    client: RpcClient, handler_type: str, nested: str
+):
+    done = asyncio.Event()
+
+    async def handler(request: ExtensionUIRequest) -> None:
+        await (asyncio.create_task(client.stop()) if nested == "task" else client.stop())
+        await client.start()
+        done.set()
+
+    if handler_type == "async":
+        client.on_extension_ui_request(handler)
+    else:
+        client.on_extension_ui_request(lambda request: asyncio.create_task(handler(request)))
+    client._handle_ui_request({"type": "extension_ui_request", "id": "ui_1", "method": "notify"})
+    async with asyncio.timeout(5):
+        await done.wait()
+    assert await client.steer("hi") == "queued"
+
+
+async def test_task_of_a_finished_ui_handler_waits_for_a_running_stop(
+    client: RpcClient, monkeypatch
+):
+    go = asyncio.Event()
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    workers: list[asyncio.Task[None]] = []
+    channel = client._channel
+    assert channel is not None
+    close = channel.close
+
+    async def slow_close(**kwargs):
+        closing.set()
+        await release.wait()
+        return await close(**kwargs)
+
+    async def worker() -> None:
+        await go.wait()
+        await client.stop()
+
+    async def handler(request: ExtensionUIRequest) -> None:
+        workers.append(asyncio.create_task(worker()))
+
+    monkeypatch.setattr(channel, "close", slow_close)
+    client.on_extension_ui_request(handler)
+    client._handle_ui_request({"type": "extension_ui_request", "id": "ui_1", "method": "notify"})
+    await asyncio.gather(*client._ui_tasks)
+    first = asyncio.create_task(client.stop())
+    await closing.wait()
+    go.set()
+    try:
+        await asyncio.sleep(0.05)
+        assert not workers[0].done()
+    finally:
+        release.set()
+        await asyncio.gather(first, *workers)
+
+
 async def test_stop_closes_channel_and_preserves_stderr(tmp_path):
     """``stop()`` terminates the subprocess, finishes the reader task, and keeps stderr."""
     script = tmp_path / "sleeper"

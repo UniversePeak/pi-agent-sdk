@@ -9,9 +9,9 @@ Communication uses JSONL over stdin/stdout.
 __lazy_modules__ = ["anyenv"]
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 import contextlib
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
 import inspect
 import json
@@ -116,8 +116,8 @@ _FIRE_AND_FORGET_METHODS = frozenset({
     "set_editor_text",
 })
 
-# The client whose UI handler (or a task started by it) is running.
-_ui_handler_client: ContextVar[RpcClient | None] = ContextVar("_ui_handler_client", default=None)
+# The UI handler calls that the current code belongs to. Tasks started by a handler inherit it.
+_ui_calls: ContextVar[tuple[object, ...]] = ContextVar("_ui_calls", default=())
 
 
 class RpcClient:
@@ -140,7 +140,7 @@ class RpcClient:
         self._channel: StdioChannel | None = None
         self._event_listeners: list[EventListener] = []
         self._ui_handlers: list[ExtensionUIHandler] = []
-        self._ui_tasks: set[asyncio.Task[None]] = set()
+        self._ui_tasks: dict[asyncio.Task[None], object] = {}  # with their entry in _ui_calls
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # Waiters for `agent_settled` (wait_for_idle, collect_events, prompt_and_wait):
         # failed like pending requests when pi exits, a cut-short run never settles.
@@ -199,7 +199,9 @@ class RpcClient:
         """Stop the RPC agent process and wait for cleanup."""
         # _stop waits for cancelled UI handlers, which may call stop() in a finally block,
         # themselves or in a task they wait for.
-        if self._channel is None and _ui_handler_client.get() is self:
+        if self._channel is None and any(
+            call in _ui_calls.get() for call in self._ui_tasks.values()
+        ):
             return
         async with self._lifecycle_lock:
             await self._stop()
@@ -224,8 +226,10 @@ class RpcClient:
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader_task
 
-            # Extension UI handlers still running (a handler may call stop() itself)
-            ui_tasks = [t for t in self._ui_tasks if t is not asyncio.current_task()]
+            # Extension UI handlers still running (a handler may call stop() itself,
+            # or wait for a task that does)
+            own_calls = _ui_calls.get()
+            ui_tasks = [task for task, call in self._ui_tasks.items() if call not in own_calls]
             for task in ui_tasks:
                 task.cancel()
             await asyncio.gather(*ui_tasks, return_exceptions=True)
@@ -828,18 +832,18 @@ class RpcClient:
             return
 
         for handler in list(self._ui_handlers):  # handlers may unsubscribe
-            token = _ui_handler_client.set(self)
+            call = object()
+            context = copy_context()
+            context.run(_ui_calls.set, (*_ui_calls.get(), call))
             try:
-                result = handler(request)
+                result = context.run(handler, request)
             except Exception:
                 logger.exception("Extension UI handler error (%s)", request.method)
                 if request.is_dialog:
                     self._spawn_ui_task(self._cancel_ui_request(request.id))
                 continue
-            finally:
-                _ui_handler_client.reset(token)
             if inspect.isawaitable(result):
-                self._spawn_ui_task(self._run_ui_handler(result, request))
+                self._spawn_ui_task(self._run_ui_handler(result, request), call, context)
 
     async def _run_ui_handler(self, result: Awaitable[None], request: ExtensionUIRequest) -> None:
         try:
@@ -855,14 +859,15 @@ class RpcClient:
         except (RpcError, RuntimeError) as e:  # pi exited, or the client stopped
             logger.debug("Could not cancel extension UI request %s: %s", request_id, e)
 
-    def _spawn_ui_task(self, coro: Awaitable[None]) -> None:
-        token = _ui_handler_client.set(self)  # the task and its children inherit it
-        try:
-            task = asyncio.ensure_future(coro)
-        finally:
-            _ui_handler_client.reset(token)
-        self._ui_tasks.add(task)
-        task.add_done_callback(self._ui_tasks.discard)
+    def _spawn_ui_task(
+        self,
+        coro: Coroutine[Any, Any, None],
+        call: object | None = None,
+        context: Context | None = None,
+    ) -> None:
+        task = asyncio.create_task(coro, context=context)
+        self._ui_tasks[task] = call or object()
+        task.add_done_callback(lambda done: self._ui_tasks.pop(done, None))
 
     async def _send(
         self, command: dict[str, Any], *, timeout: float | Literal["default"] | None = "default"
