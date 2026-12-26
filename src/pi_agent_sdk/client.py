@@ -131,6 +131,7 @@ class RpcClient:
 
     def __init__(self, options: RpcClientOptions | None = None) -> None:
         self._options = options or RpcClientOptions()
+        self._lifecycle_lock = asyncio.Lock()
         self._channel: StdioChannel | None = None
         self._event_listeners: list[EventListener] = []
         self._ui_handlers: list[ExtensionUIHandler] = []
@@ -149,7 +150,11 @@ class RpcClient:
     # =========================================================================
 
     async def start(self) -> None:
-        """Start the RPC agent process."""
+        """Start the RPC agent process after any previous stop has finished."""
+        async with self._lifecycle_lock:
+            await self._start()
+
+    async def _start(self) -> None:
         if self._channel is not None:
             raise RuntimeError("Client already started")
 
@@ -177,16 +182,23 @@ class RpcClient:
             # Brief wait to detect immediate exit
             await asyncio.sleep(0.1)
         except BaseException:
-            await self.stop()
+            await self._stop()
             raise
         if self._channel.returncode is not None:
             returncode = self._channel.returncode
-            await self.stop()
+            await self._stop()
             msg = f"Agent process exited immediately with code {returncode}. Stderr: {self.stderr}"
             raise RuntimeError(msg)
 
     async def stop(self) -> None:
-        """Stop the RPC agent process."""
+        """Stop the RPC agent process and wait for cleanup."""
+        # _stop waits for cancelled UI handlers, which may call stop() in a finally block.
+        if self._channel is None and asyncio.current_task() in self._ui_tasks:
+            return
+        async with self._lifecycle_lock:
+            await self._stop()
+
+    async def _stop(self) -> None:
         channel = self._channel
         if channel is None:
             return

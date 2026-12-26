@@ -390,6 +390,50 @@ def test_session_events_validate(record):
     assert AgentSessionEventAdapter.validate_python(record).type == record["type"]
 
 
+async def test_stop_and_restart_wait_for_the_previous_stop(client: RpcClient, monkeypatch):
+    """The old process must finish closing before a second stop returns or a new pi starts."""
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    channel = client._channel
+    assert channel is not None
+    close = channel.close
+
+    async def slow_close(**kwargs):
+        closing.set()
+        await release.wait()
+        return await close(**kwargs)
+
+    monkeypatch.setattr(channel, "close", slow_close)
+    first = asyncio.create_task(client.stop())
+    await closing.wait()
+    second = asyncio.create_task(client.stop())
+    restart = asyncio.create_task(client.start())
+    try:
+        await asyncio.sleep(0)  # let both tasks run
+        assert not second.done()
+        assert client._channel is None
+    finally:
+        release.set()
+        await asyncio.gather(first, second, restart)
+    assert await client.steer("hi") == "queued"
+
+
+async def test_cancelled_ui_handler_can_call_stop_during_shutdown(client: RpcClient):
+    started = asyncio.Event()
+
+    async def handler():
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            await client.stop()
+
+    client._spawn_ui_task(handler())
+    await started.wait()
+    async with asyncio.timeout(5):
+        await client.stop()
+
+
 async def test_stop_closes_channel_and_preserves_stderr(tmp_path):
     """``stop()`` terminates the subprocess, finishes the reader task, and keeps stderr."""
     script = tmp_path / "sleeper"
