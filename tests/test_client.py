@@ -23,12 +23,14 @@ from pi_agent_sdk.models import (
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shebang script")
 
-TOTAL_TOKENS = 101
+TOTAL_TOKENS = 109
+CACHE_WRITE_1H = 7
 USAGE = {
     "input": 100,
     "output": 1,
     "cacheRead": 0,
-    "cacheWrite": 0,
+    "cacheWrite": 8,
+    "cacheWrite1h": CACHE_WRITE_1H,
     "totalTokens": TOTAL_TOKENS,
     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
 }
@@ -211,6 +213,8 @@ async def test_prompt_and_wait_waits_for_agent_settled(client: RpcClient):
     update = events[5]
     assert isinstance(update, MessageUpdateEvent)
     assert update.usage.total_tokens == TOTAL_TOKENS
+    assert update.usage.cache_write1h == CACHE_WRITE_1H
+    assert update.usage.model_dump(by_alias=True)["cacheWrite1h"] == CACHE_WRITE_1H
 
 
 async def test_prompt_and_wait_returns_when_prompt_is_handled(client: RpcClient):
