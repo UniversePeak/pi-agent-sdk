@@ -10,7 +10,7 @@ Based on:
 import os
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Discriminator, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, TypeAdapter
 from pydantic.alias_generators import to_camel
 
 
@@ -202,7 +202,7 @@ class Usage(PiBaseModel):
     output: int
     cache_read: int
     cache_write: int
-    cache_write1h: int | None = None
+    cache_write1h: int | None = Field(default=None, alias="cacheWrite1h")
     """Subset of `cache_write` written with 1h retention (Anthropic only)."""
     reasoning: int | None = None
     """Reasoning tokens, a subset of `output`."""
