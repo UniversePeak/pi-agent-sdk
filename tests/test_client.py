@@ -579,8 +579,8 @@ def test_a_record_dropped_for_its_size_is_reported(caplog: pytest.LogCaptureFixt
     assert "Dropped a pi record larger than" in caplog.text
 
 
-async def test_session_commands_outlast_response_timeout_for_extension_dialogs(tmp_path):
-    """Session switch/fork commands wait for extension UI dialogs past response_timeout."""
+async def test_commands_outlast_response_timeout_for_extension_dialogs(tmp_path):
+    """Session commands and queued input wait for extension UI dialogs past response_timeout."""
     script = tmp_path / "dialog_pi"
     script.write_text(
         f"#!{sys.executable}\n"
@@ -591,7 +591,8 @@ async def test_session_commands_outlast_response_timeout_for_extension_dialogs(t
         "    sys.stdout.flush()\n"
         "for line in sys.stdin:\n"
         "    cmd = json.loads(line)\n"
-        "    if cmd['type'] in ('new_session', 'switch_session', 'fork', 'clone'):\n"
+        "    if cmd['type'] in ('new_session', 'switch_session', 'fork', 'clone',\n"
+        "                       'steer', 'follow_up'):\n"
         "        pending = cmd\n"
         "        out({'type': 'extension_ui_request', 'id': 'ui_' + cmd['id'],\n"
         "             'method': 'confirm', 'title': 'Proceed?', 'message': '?'})\n"
@@ -599,6 +600,8 @@ async def test_session_commands_outlast_response_timeout_for_extension_dialogs(t
         "        data = {'cancelled': False}\n"
         "        if pending['type'] == 'fork':\n"
         "            data['text'] = 'forked'\n"
+        "        elif pending['type'] in ('steer', 'follow_up'):\n"
+        "            data = {'disposition': 'queued'}\n"
         "        out({'id': pending['id'], 'type': 'response', 'command': pending['type'],\n"
         "             'success': True, 'data': data})\n"
         "        pending = None\n"
@@ -616,6 +619,8 @@ async def test_session_commands_outlast_response_timeout_for_extension_dialogs(t
         assert await client.switch_session("/s.jsonl") is False
         assert (await client.fork("e1")).text == "forked"
         assert await client.clone() is False
+        assert await client.steer("s") == "queued"
+        assert await client.follow_up("f") == "queued"
 
 
 @pytest.mark.parametrize("depth", [100, 500])

@@ -95,12 +95,13 @@ What you get:
   (`started` / `queued` / `handled`); `wait_for_idle()` and `prompt_and_wait()` wait for
   `agent_settled`, not the first `agent_end`, and return at once for a `handled` prompt.
 - **Strict JSONL framing**: records are split on LF only, whatever their size.
-- **Timeouts**: commands wait `RpcClientOptions.response_timeout` (30 s) for their response;
-  `prompt`, `bash`, `compact`, `new_session`, `switch_session`, `fork` and `clone` answer when
-  done (including extension commands and dialogs) and wait as long as pi works on them. Bound
-  them with `asyncio.timeout()`; `prompt_and_wait(timeout=...)` bounds the whole call. If pi
-  exits, pending commands and waits for `agent_settled` fail at once with `RpcError`, and so do
-  later ones (`stop()` and `start()` again to restart pi).
+- **Timeouts** default to `RpcClientOptions.response_timeout` (30 s) for most commands.
+  `prompt`, `steer`, `follow_up`, `bash`, `compact`, `new_session`, `switch_session`, `fork`
+  and `clone` wait for pi to finish, including extension input handlers and dialogs.
+  Use `asyncio.timeout()` to bound the wait. A timed-out `steer` or `follow_up` can still
+  be queued, so retrying can send it twice. `prompt_and_wait(timeout=...)` bounds the
+  whole call. If pi exits, pending commands and waits for `agent_settled` fail at once
+  with `RpcError`, and so do later ones (`stop()` and `start()` again to restart pi).
 
 ## Extension UI
 
