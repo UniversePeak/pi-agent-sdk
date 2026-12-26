@@ -199,8 +199,9 @@ class RpcClient:
         """Stop the RPC agent process and wait for cleanup."""
         # _stop waits for cancelled UI handlers, which may call stop() in a finally block,
         # themselves or in a task they wait for.
+        own_calls = _ui_calls.get()
         if self._channel is None and any(
-            call in _ui_calls.get() for call in self._ui_tasks.values()
+            call in own_calls and not task.done() for task, call in self._ui_tasks.items()
         ):
             return
         async with self._lifecycle_lock:
